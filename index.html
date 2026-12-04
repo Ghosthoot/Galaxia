@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Galáxia → Sistema Solar → Terra → Brasil</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #03040a; }
+  canvas { display: block; position: fixed; inset: 0; }
+  .hint {
+    position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%);
+    font: 10px/1.4 ui-sans-serif, system-ui, sans-serif;
+    color: #46566b; letter-spacing: .22em; text-transform: uppercase;
+    pointer-events: none; user-select: none; white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div class="hint">role a roda do mouse para controlar o zoom</div>
+
+<script>
+(() => {
+'use strict';
+
+// ============================================================
+// SETUP
+// ============================================================
+const canvas = document.getElementById('scene');
+const ctx = canvas.getContext('2d', { alpha: false });
+
+let W = 0, H = 0, DPR = 1, cx = 0, cy = 0, R = 0;
+let stars = [];
+let time = 0;
+
+const clamp01 = v => (v < 0 ? 0 : v > 1 ? 1 : v);
+const smoothstep = (e0, e1, x) => { const t = clamp01((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
+
+/** Envelope de visibilidade de uma cena dentro do progresso global */
+function env(p, s, e, inF, outF) {
+  let t = (p - s) / (e - s);
+  if (t <= 0) return 0;
+  if (t > 1) t = 1;
+  const a = inF > 0 ? smoothstep(0, inF, t) : 1;
+  const b = outF > 0 ? 1 - smoothstep(1 - outF, 1, t) : 1;
+  return Math.min(a, b);
+}
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  cx = W / 2;
+  cy = H / 2;
+  R = Math.min(W, H) * 0.42;
+  makeStars();
+}
+
+function makeStars() {
+  stars = [];
+  const n = Math.round((W * H) / 8000);
+  for (let i = 0; i < n; i++) {
+    stars.push({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      r: Math.random() * 1.1 + 0.25,
+      a: Math.random() * 0.65 + 0.15,
+      tw: Math.random() * Math.PI * 2,
+      sp: 0.4 + Math.random() * 2.2
+    });
+  }
+}
+
+// ============================================================
+// DADOS
+// ============================================================
+
+// --- partículas da galáxia (braços espirais) ---
+const GALAXY_PARTICLES = (() => {
+  const arr = [];
+  const ARMS = 4;
+  for (let arm = 0; arm < ARMS; arm++) {
+    const base = (arm * Math.PI * 2) / ARMS;
+    for (let i = 0; i < 620; i++) {
+      const t = Math.pow(Math.random(), 0.68);
+      const ang = base + t * 3.4 + (Math.random() - 0.5) * 0.62;
+      const rad = 16 + t * 300 + (Math.random() - 0.5) * (8 + t * 60);
+      const hue = 205 + t * 135 + (Math.random() - 0.5) * 45;
+      arr.push({
+        a: ang,
+        r: Math.max(5, rad),
+        size: 0.7 + Math.random() * 2.0,
+        color: `hsl(${hue},95%,${62 + Math.random() * 28}%)`,
+        alpha: 0.2 + Math.random() * 0.65
+      });
+    }
+  }
+  // núcleo denso e quente
+  for (let i = 0; i < 420; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const rad = Math.pow(Math.random(), 0.6) * 62;
+    arr.push({
+      a: ang,
+      r: rad,
+      size: 0.8 + Math.random() * 1.6,
+      color: `hsl(${44 + Math.random() * 22},100%,${74 + Math.random() * 22}%)`,
+      alpha: 0.3 + Math.random() * 0.6
+    });
+  }
+  return arr;
+})();
+
+// --- sistema solar ---
+const PLANETS = [
+  { dist: 46,  size: 4.4,  color: '#a8a29a', speed: 1.70, a0: 0.4 },
+  { dist: 66,  size: 6.2,  color: '#e8bf72', speed: 1.20, a0: 2.1 },
+  { dist: 90,  size: 6.8,  color: '#4aa3e8', speed: 0.90, a0: 4.0 }, // Terra
+  { dist: 116, size: 5.0,  color: '#c9603f', speed: 0.70, a0: 1.2 },
+  { dist: 156, size: 14.0, color: '#d9b184', speed: 0.45, a0: 3.0 },
+  { dist: 190, size: 11.5, color: '#e6d3a3', speed: 0.33, a0: 5.2, ring: true },
+  { dist: 214, size: 8.5,  color: '#93d8e8', speed: 0.26, a0: 0.9 },
+  { dist: 238, size: 8.0,  color: '#5c7ce8', speed: 0.20, a0: 2.6 }
+];
+const TILT = 0.55; // achatamento das órbitas (perspectiva)
+
+// --- continentes (coordenadas normalizadas -1..1) ---
+const CONTINENTS = [
+  // América do Norte
+  [[-0.62,-0.62],[-0.35,-0.72],[-0.16,-0.56],[-0.22,-0.34],[-0.36,-0.28],[-0.42,-0.05],[-0.56,-0.10],[-0.70,-0.32]],
+  // América Central
+  [[-0.40,-0.06],[-0.30,0.02],[-0.22,0.10],[-0.30,0.08],[-0.40,0.00],[-0.44,-0.04]],
+  // América do Sul
+  [[-0.30,-0.14],[-0.16,-0.12],[-0.10,0.02],[-0.16,0.20],[-0.22,0.42],[-0.30,0.60],[-0.36,0.50],[-0.36,0.26],[-0.42,0.04]],
+  // África
+  [[0.04,-0.26],[0.26,-0.30],[0.36,-0.06],[0.30,0.18],[0.16,0.44],[0.02,0.34],[0.00,0.10],[-0.06,-0.06]],
+  // Europa
+  [[0.00,-0.54],[0.26,-0.60],[0.36,-0.42],[0.16,-0.30],[0.00,-0.38]],
+  // Ásia
+  [[0.30,-0.58],[0.72,-0.66],[0.86,-0.42],[0.66,-0.14],[0.46,-0.24],[0.34,-0.40]],
+  // Índia
+  [[0.36,-0.16],[0.46,-0.14],[0.44,0.04],[0.36,-0.02]],
+  // Austrália
+  [[0.54,0.30],[0.78,0.28],[0.80,0.46],[0.58,0.50]]
+];
+
+// --- Brasil (lon, lat) ---
+const BRAZIL = [
+  [-60,5],[-56,2],[-51,4],[-50,0],[-44,-2.5],[-35,-5],[-35,-8],[-39,-13],
+  [-39,-18],[-41,-22],[-48,-25],[-48,-28],[-53,-33],[-57,-30],[-58,-27],
+  [-55,-24],[-58,-22],[-58,-19],[-60,-16],[-65,-11],[-70,-9],[-73,-7],
+  [-70,-4],[-69,-1],[-67,2],[-64,4]
+];
+
+// --- América do Sul (lon, lat) - contexto ---
+const SOUTH_AMERICA = [
+  [-77,8],[-70,11],[-62,10],[-52,4],[-50,0],[-35,-6],[-38,-13],[-40,-20],
+  [-48,-25],[-54,-34],[-58,-38],[-66,-45],[-71,-54],[-75,-50],[-74,-42],
+  [-73,-30],[-71,-18],[-76,-14],[-81,-6],[-79,0]
+];
+
+// ============================================================
+// CENAS
+// ============================================================
+
+function drawStars() {
+  for (const s of stars) {
+    const tw = 0.55 + 0.45 * Math.sin(time * s.sp + s.tw);
+    ctx.globalAlpha = s.a * tw;
+    ctx.fillStyle = '#cfe4ff';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ---------- 1. GALÁXIA ----------
+function drawGalaxy(t, a) {
+  if (a <= 0.002) return;
+  const zoom = 0.85 + t * 1.5;
+  const k = (R / 320) * zoom;
+
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.translate(cx, cy);
+  ctx.scale(k, k);
+  ctx.rotate(t * 0.22);
+
+  // halo / núcleo
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 150);
+  g.addColorStop(0.00, 'rgba(255,246,220,0.95)');
+  g.addColorStop(0.12, 'rgba(255,205,140,0.75)');
+  g.addColorStop(0.35, 'rgba(200,120,220,0.28)');
+  g.addColorStop(0.70, 'rgba(90,70,180,0.10)');
+  g.addColorStop(1.00, 'rgba(40,30,90,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, 150, 0, Math.PI * 2);
+  ctx.fill();
+
+  // braços espirais
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of GALAXY_PARTICLES) {
+    const x = Math.cos(p.a) * p.r;
+    const y = Math.sin(p.a) * p.r * 0.45;
+    ctx.globalAlpha = a * p.alpha;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(x, y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.restore();
+}
+
+// ---------- 2. SISTEMA SOLAR ----------
+function drawSolarSystem(t, a) {
+  if (a <= 0.002) return;
+
+  const earth = PLANETS[2];
+  const ea = earth.a0 + time * earth.speed;
+  const ex = Math.cos(ea) * earth.dist;
+  const ey = Math.sin(ea) * earth.dist * TILT;
+  const focus = smoothstep(0.45, 1, t);
+
+  const zoom = 1.3 + t * t * 4.0;
+  const k = (Math.min(W, H) * 0.42 / 240) * zoom;
+
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.translate(cx, cy);
+  ctx.scale(k, k);
+  ctx.translate(-ex * focus, -ey * focus);
+
+  // órbitas
+  ctx.lineWidth = 1 / k;
+  for (const p of PLANETS) {
+    ctx.strokeStyle = 'rgba(150,190,255,0.13)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, p.dist, p.dist * TILT, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Sol
+  const sunGlow = ctx.createRadialGradient(0, 0, 0, 0, 0, 90);
+  sunGlow.addColorStop(0, 'rgba(255,240,180,0.95)');
+  sunGlow.addColorStop(0.25, 'rgba(255,180,60,0.45)');
+  sunGlow.addColorStop(1, 'rgba(255,120,0,0)');
+  ctx.fillStyle = sunGlow;
+  ctx.beginPath();
+  ctx.arc(0, 0, 90, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#fff3b0';
+  ctx.beginPath();
+  ctx.arc(0, 0, 24, 0, Math.PI * 2);
+  ctx.fill();
+
+  // planetas
+  for (const p of PLANETS) {
+    const ang = p.a0 + time * p.speed;
+    const x = Math.cos(ang) * p.dist;
+    const y = Math.sin(ang) * p.dist * TILT;
+
+    if (p.ring) {
+      ctx.strokeStyle = 'rgba(230,215,170,0.55)';
+      ctx.lineWidth = Math.max(1.2, p.size * 0.35);
+      ctx.beginPath();
+      ctx.ellipse(x, y, p.size * 2.1, p.size * 0.8, -0.35, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    const pg = ctx.createRadialGradient(x - p.size * 0.3, y - p.size * 0.3, 0, x, y, p.size);
+    pg.addColorStop(0, '#ffffff');
+    pg.addColorStop(0.35, p.color);
+    pg.addColorStop(1, p.color);
+    ctx.fillStyle = pg;
+    ctx.beginPath();
+    ctx.arc(x, y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+// ---------- 3. TERRA ----------
+function drawEarthScene(t, a) {
+  if (a <= 0.002) return;
+
+  const zoom = 0.18 + t * 1.9;
+  const rr = Math.min(W, H) * 0.26 * zoom;
+
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.translate(cx, cy);
+
+  // atmosfera
+  const atm = ctx.createRadialGradient(0, 0, rr * 0.9, 0, 0, rr * 1.4);
+  atm.addColorStop(0, 'rgba(90,170,255,0.45)');
+  atm.addColorStop(1, 'rgba(90,170,255,0)');
+  ctx.fillStyle = atm;
+  ctx.beginPath();
+  ctx.arc(0, 0, rr * 1.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  // oceano
+  const og = ctx.createRadialGradient(-rr * 0.3, -rr * 0.35, rr * 0.05, 0, 0, rr * 1.15);
+  og.addColorStop(0, '#3f9ade');
+  og.addColorStop(0.55, '#1a5b9e');
+  og.addColorStop(1, '#0a2f57');
+  ctx.fillStyle = og;
+  ctx.beginPath();
+  ctx.arc(0, 0, rr, 0, Math.PI * 2);
+  ctx.fill();
+
+  // continentes (recortados no globo)
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(0, 0, rr, 0, Math.PI * 2);
+  ctx.clip();
+
+  const landGrad = ctx.createLinearGradient(0, -rr, 0, rr);
+  landGrad.addColorStop(0, '#3aa864');
+  landGrad.addColorStop(1, '#1f7a45');
+  ctx.fillStyle = landGrad;
+  ctx.strokeStyle = 'rgba(15,55,35,0.55)';
+  ctx.lineWidth = Math.max(0.6, rr * 0.008);
+
+  for (const poly of CONTINENTS) {
+    ctx.beginPath();
+    for (let i = 0; i < poly.length; i++) {
+      const x = poly[i][0] * rr;
+      const y = poly[i][1] * rr;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // iluminação / terminador
+  const shade = ctx.createLinearGradient(-rr, -rr, rr, rr);
+  shade.addColorStop(0, 'rgba(255,255,255,0.20)');
+  shade.addColorStop(0.42, 'rgba(255,255,255,0)');
+  shade.addColorStop(1, 'rgba(0,0,0,0.62)');
+  ctx.fillStyle = shade;
+  ctx.beginPath();
+  ctx.arc(0, 0, rr, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore(); // fim do clip
+
+  ctx.restore();
+}
+
+// ---------- 4. BRASIL ----------
+function polyPath(pts, project) {
+  ctx.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    const [x, y] = project(pts[i][0], pts[i][1]);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+function drawBrazilScene(t, a) {
+  if (a <= 0.002) return;
+
+  const zoom = 0.92 + t * 0.35;
+  const rr = Math.min(W, H) * 0.44 * zoom;
+  const s = rr * 0.04;
+  const LON_C = -54, LAT_C = -14.25;
+  const P = (lon, lat) => [(lon - LON_C) * s, -(lat - LAT_C) * s];
+
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.translate(cx, cy);
+
+  // oceano
+  const og = ctx.createRadialGradient(-rr * 0.35, -rr * 0.35, rr * 0.05, 0, 0, rr * 1.15);
+  og.addColorStop(0, '#14406e');
+  og.addColorStop(1, '#050f1e');
+  ctx.fillStyle = og;
+  ctx.beginPath();
+  ctx.arc(0, 0, rr, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(0, 0, rr, 0, Math.PI * 2);
+  ctx.clip();
+
+  // América do Sul (contexto)
+  polyPath(SOUTH_AMERICA, P);
+  ctx.fillStyle = 'rgba(48,124,76,0.6)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(130,210,160,0.20)';
+  ctx.lineWidth = Math.max(0.6, rr * 0.004);
+  ctx.stroke();
+
+  // Brasil em destaque
+  const bg = ctx.createLinearGradient(0, -rr * 0.85, 0, rr * 0.85);
+  bg.addColorStop(0, '#3ce08a');
+  bg.addColorStop(1, '#0d8a44');
+
+  ctx.shadowColor = 'rgba(60,255,150,0.85)';
+  ctx.shadowBlur = rr * 0.13;
+  polyPath(BRAZIL, P);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.strokeStyle = 'rgba(230,255,215,0.9)';
+  ctx.lineWidth = Math.max(1, rr * 0.009);
+  ctx.stroke();
+
+  // vinheta
+  const vg = ctx.createRadialGradient(0, 0, rr * 0.55, 0, 0, rr);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(0,0,0,0.8)');
+  ctx.fillStyle = vg;
+  ctx.beginPath();
+  ctx.arc(0, 0, rr, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore(); // fim do clip
+
+  // marcador de Brasília
+  const [bx, by] = P(-47.9, -15.8);
+  const pulse = 1 + 0.35 * Math.sin(time * 3);
+  ctx.beginPath();
+  ctx.arc(bx, by, rr * 0.022 * pulse, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffdd55';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(bx, by, rr * 0.045 * pulse, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255,221,85,0.55)';
+  ctx.lineWidth = Math.max(1, rr * 0.006);
+  ctx.stroke();
+
+  ctx.font = `500 ${Math.round(rr * 0.035)}px ui-sans-serif, system-ui, sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(255,235,160,0.9)';
+  ctx.fillText('Brasília', bx + rr * 0.06, by - rr * 0.01);
+
+  ctx.restore();
+}
+
+// ============================================================
+// HUD
+// ============================================================
+function drawHud(progress, label) {
+  // barra de progresso (topo)
+  const barW = Math.min(W * 0.6, 520);
+  const barX = (W - barW) / 2;
+
+  ctx.fillStyle = 'rgba(255,255,255,0.09)';
+  ctx.fillRect(barX, 22, barW, 2);
+  ctx.fillStyle = 'rgba(120,220,255,0.9)';
+  ctx.fillRect(barX, 22, barW * progress, 2);
+
+  // rótulo da cena
+  if (label) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '600 13px ui-sans-serif, system-ui, sans-serif';
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '6px';
+    ctx.fillStyle = `rgba(190,215,240,${label.a * 0.9})`;
+    ctx.fillText(label.text.toUpperCase(), cx + 3, H - 52);
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+  }
+}
+
+// ============================================================
+// LOOP
+// ============================================================
+const DURATION = 21;      // segundos de 0 → 1
+const HOLD_END = 2.6;     // pausa no Brasil
+const FADE = 0.8;         // fade preto do loop
+
+let progress = 0;
+let hold = 0;
+let blackout = 0;
+let last = performance.now();
+
+function update(dt) {
+  if (progress < 1) {
+    progress = Math.min(1, progress + dt / DURATION);
+    if (progress >= 1) hold = 0;
+  } else {
+    hold += dt;
+    if (hold > HOLD_END) blackout = Math.min(1, blackout + dt / FADE);
+    if (blackout >= 1) { progress = 0; hold = 0; }
+  }
+  if (progress < 0.6 && blackout > 0) {
+    blackout = Math.max(0, blackout - dt / FADE);
+  }
+}
+
+function render() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = '#03040a';
+  ctx.fillRect(0, 0, W, H);
+
+  drawStars();
+
+  const p = progress;
+
+  // envelopes de cada cena
+  const aG = env(p, 0.00, 0.34, 0.18, 0.26);
+  const aS = env(p, 0.28, 0.62, 0.20, 0.26);
+  const aE = env(p, 0.56, 0.86, 0.20, 0.26);
+  const aB = env(p, 0.80, 1.00, 0.30, 0.00);
+
+  // tempos locais (para o zoom interno de cada cena)
+  const tG = clamp01((p - 0.00) / 0.34);
+  const tS = clamp01((p - 0.28) / 0.34);
+  const tE = clamp01((p - 0.56) / 0.30);
+  const tB = clamp01((p - 0.80) / 0.20);
+
+  drawGalaxy(tG, aG);
+  drawSolarSystem(tS, aS);
+  drawEarthScene(tE, aE);
+  drawBrazilScene(tB, aB);
+
+  // rótulo da cena dominante
+  const labels = [
+    { a: aG, text: 'Galáxia' },
+    { a: aS, text: 'Sistema Solar' },
+    { a: aE, text: 'Terra' },
+    { a: aB, text: 'Brasil' }
+  ];
+  labels.sort((x, y) => y.a - x.a);
+  drawHud(progress, labels[0].a > 0.05 ? labels[0] : null);
+
+  // fade preto no loop
+  if (blackout > 0) {
+    ctx.fillStyle = `rgba(0,0,0,${blackout})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  time += dt;
+  update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+
+// ============================================================
+// INTERAÇÃO
+// ============================================================
+window.addEventListener('resize', resize);
+
+window.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  progress = clamp01(progress + e.deltaY * 0.00055);
+  hold = 0;
+  if (progress < 1) blackout = 0;
+}, { passive: false });
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowRight') progress = clamp01(progress + 0.04);
+  if (e.key === 'ArrowLeft') progress = clamp01(progress - 0.04);
+  if (e.key === 'r' || e.key === 'R') { progress = 0; hold = 0; blackout = 0; }
+});
+
+// ============================================================
+// START
+// ============================================================
+resize();
+requestAnimationFrame((t) => { last = t; frame(t); });
+
+})();
+</script>
+</body>
+</html>
